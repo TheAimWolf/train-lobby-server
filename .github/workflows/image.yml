@@ -1,0 +1,56 @@
+name: image
+
+# Every push builds the image and runs the tests inside it. A release also puts it into the
+# container registry, under its version and as "latest".
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: docker build --tag candidate .
+      - name: Test as it will run
+        run: >
+          docker run --rm --init --read-only --tmpfs /tmp --cap-drop ALL
+          --security-opt no-new-privileges candidate
+          godot --headless --path /app --script res://tests/run.gd
+      - name: Start it and look from outside
+        run: |
+          docker run --detach --name running --init --read-only --tmpfs /tmp --cap-drop ALL \
+            --memory 256m --cpus 0.5 --publish 24650:24650/udp candidate
+          sleep 5
+          docker cp running:/data/server.crt server.crt
+          chmod a+r server.crt
+          docker run --rm --init --network host --tmpfs /tmp \
+            --volume "$PWD/server.crt:/server.crt:ro" \
+            --env PROBE_ADDRESS=127.0.0.1 --env PROBE_PORT=24650 \
+            --env PROBE_CERTIFICATE=/server.crt candidate \
+            godot --headless --path /app --script res://tests/probe.gd
+          docker logs running
+      - name: Publish
+        if: github.event_name == 'release'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TAG: ${{ github.event.release.tag_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          for tag in "${TAG#v}" latest; do
+            docker tag candidate "$image:$tag"
+            docker push "$image:$tag"
+          done

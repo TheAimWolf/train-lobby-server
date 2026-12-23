@@ -1,0 +1,26 @@
+#!/bin/sh
+# Everything the maintenance user may do on this machine. Runs as root through sudo, owned by root.
+set -eu
+cd /opt/train-lobby-server
+compose() { docker compose --file compose.yml "$@"; }
+
+case "${1:-}" in
+  update)
+    version="${2:-}"
+    printf '%s' "$version" | grep -Eqx '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}' || {
+      echo "usage: update <version>, such as 1.2.3" >&2
+      exit 2
+    }
+    LOBBY_VERSION="$version" compose pull --quiet
+    sed -i "s/^LOBBY_VERSION=.*/LOBBY_VERSION=$version/" .env
+    compose up --detach
+    ;;
+  restart) compose restart ;;
+  status) compose ps ;;
+  logs) compose logs --no-color --tail 200 ;;
+  certificate) cat data/server.crt ;;
+  *)
+    echo "commands: update <version>, restart, status, logs, certificate" >&2
+    exit 2
+    ;;
+esac

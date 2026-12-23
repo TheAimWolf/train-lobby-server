@@ -1,0 +1,5 @@
+#!/bin/sh
+# What an SSH login of the maintenance user gets instead of a shell.
+set -f
+# shellcheck disable=SC2086 # words, and nothing but words
+exec sudo -n /usr/local/sbin/train-lobby-ctl ${SSH_ORIGINAL_COMMAND:-}

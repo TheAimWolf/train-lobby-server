@@ -1,0 +1,5 @@
+*
+!project.godot
+!server
+!tests
+**/*.uid
