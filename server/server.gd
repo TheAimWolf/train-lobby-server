@@ -22,6 +22,9 @@ const MAX_RELAY_BYTES: int = 65536
 ## Codes one connection may try: a handful at once, then one every ten seconds.
 const TRIES: float = 8.0
 const TRIES_PER_S: float = 0.1
+## Looks at the public list.
+const LOOKS: float = 8.0
+const LOOKS_PER_S: float = 1.0
 ## The host sends the plan of the line to who joins, up to a few megabytes at once.
 const HOST_BURST: float = 24.0 * 1024 * 1024
 const HOST_RATE: float = 2.0 * 1024 * 1024
@@ -38,6 +41,7 @@ class Client:
 	var version: String = ""
 	var greeted: bool = false
 	var tries: Budget
+	var looks: Budget
 	var traffic: Budget
 
 
@@ -104,6 +108,7 @@ func _welcome(peer: ENetPacketPeer) -> void:
 	client.id = _next_id
 	_next_id += 1
 	client.tries = Budget.new(TRIES, TRIES_PER_S, client.since_ms)
+	client.looks = Budget.new(LOOKS, LOOKS_PER_S, client.since_ms)
 	client.traffic = Budget.new(GUEST_BURST, GUEST_RATE, client.since_ms)
 	peer.set_timeout(TIMEOUT_TRIES, TIMEOUT_MIN_MS, TIMEOUT_MAX_MS)
 	# ENet drops unreliable packets of its own accord once a line gets slower. Never ease off.
@@ -168,7 +173,7 @@ func _control(client: Client, opcode: int, body: PackedByteArray) -> void:
 		return
 	match opcode:
 		Protocol.HOST:
-			var lobby := book.open(client.id, client.version)
+			var lobby := book.open(client.id, client.version, _yes(body))
 			if lobby == null:
 				_refuse(client, Protocol.Reason.NO_ROOM)
 				return
@@ -176,18 +181,59 @@ func _control(client: Client, opcode: int, body: PackedByteArray) -> void:
 			_send(client, Protocol.HOSTED, lobby.code.to_ascii_buffer())
 			_log("lobby opened")
 		Protocol.JOIN:
-			_join(client, body.get_string_from_ascii())
+			_join(client, body)
 		Protocol.LEAVE:
 			_leave(client)
+		Protocol.LIST:
+			_list(client)
+		Protocol.PUBLIC, Protocol.ABOUT, Protocol.KICK:
+			_host_asks(client, opcode, body)
 		_:
 			_throw_out(client)
 
 
-func _join(client: Client, code: String) -> void:
+## What only a host may ask for. From anyone else it is late, not rude: their lobby may just have
+## closed.
+func _host_asks(client: Client, opcode: int, body: PackedByteArray) -> void:
+	var lobby := book.hosted_by(client.id)
+	if lobby == null:
+		return
+	match opcode:
+		Protocol.PUBLIC:
+			lobby.public = _yes(body)
+		Protocol.ABOUT:
+			lobby.about = body.slice(0, Protocol.ABOUT_MAX_BYTES)
+		Protocol.KICK:
+			var id := book.ban(client.id, body[0]) if not body.is_empty() else -1
+			if id >= 0:
+				var kicked: Client = _by_id[id]
+				_leave(kicked)
+				_send(kicked, Protocol.CLOSED, PackedByteArray([Protocol.Reason.KICKED]))
+
+
+func _list(client: Client) -> void:
+	if not client.looks.spend(1.0, Time.get_ticks_msec()):
+		return
+	var bytes := PackedByteArray()
+	for lobby in book.listed(client.version):
+		bytes.append_array(lobby.code.to_ascii_buffer())
+		bytes.append(lobby.seats.size())
+		bytes.append(lobby.about.size())
+		bytes.append_array(lobby.about)
+	_send(client, Protocol.LISTED, bytes)
+
+
+static func _yes(body: PackedByteArray) -> bool:
+	return not body.is_empty() and body[0] == 1
+
+
+func _join(client: Client, body: PackedByteArray) -> void:
 	if not client.tries.spend(1.0, Time.get_ticks_msec()):
 		_refuse(client, Protocol.Reason.TOO_MANY_TRIES)
 		return
-	var joined := book.join(client.id, code, client.version)
+	var code := body.slice(0, Protocol.CODE_LENGTH).get_string_from_ascii()
+	var token := body.slice(Protocol.CODE_LENGTH, Protocol.CODE_LENGTH + Protocol.TOKEN_BYTES)
+	var joined := book.join(client.id, code, client.version, token)
 	if joined.reason != Protocol.Reason.NONE:
 		_refuse(client, joined.reason)
 		return

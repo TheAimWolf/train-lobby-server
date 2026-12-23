@@ -112,6 +112,79 @@ func test_host_and_guest_find_each_other() -> void:
 	)
 
 
+func test_the_book_lists_what_is_public_and_the_same_version() -> void:
+	var book := LobbyBook.new()
+	var quiet := book.open(1, "v")
+	var alone := book.open(2, "v", true)
+	var full := book.open(3, "v", true)
+	book.open(4, "w", true)
+	for member in range(10, 15):
+		book.join(member, full.code, "v")
+	var shared := book.open(5, "v", true)
+	book.join(20, shared.code, "v")
+	_check(book.listed("v") == [shared, alone, full], "company first, the full one last")
+	quiet.public = true
+	_check(book.listed("v").has(quiet), "public from now on")
+
+
+func test_a_public_lobby_is_found_and_joined() -> void:
+	var host := _join_up("v1")
+	host.control(Protocol.HOST, PackedByteArray([1]))
+	var code: PackedByteArray = _await(host, Protocol.HOSTED)
+	host.control(Protocol.ABOUT, "here".to_ascii_buffer())
+	_pump(50)
+	var guest := _join_up("v1")
+	guest.control(Protocol.LIST)
+	var wanted := code.duplicate()
+	wanted.append_array(PackedByteArray([1, 4]))
+	wanted.append_array("here".to_ascii_buffer())
+	_check(_await(guest, Protocol.LISTED) == wanted, "code, one seat, what it says")
+	var other := _join_up("v2")
+	other.control(Protocol.LIST)
+	_check(_await(other, Protocol.LISTED).is_empty(), "not for another version")
+	host.control(Protocol.PUBLIC, PackedByteArray([0]))
+	_pump(50)
+	guest.control(Protocol.LIST)
+	_check(_await(guest, Protocol.LISTED).is_empty(), "gone when it is by invitation again")
+	guest.control(Protocol.JOIN, code)
+	_check(_await(guest, Protocol.JOINED)[0] == 2, "looking first does not keep one out")
+	guest.control(Protocol.PUBLIC, PackedByteArray([1]))
+	guest.control(Protocol.KICK, PackedByteArray([1]))
+	_pump(50)
+	other.control(Protocol.LIST)
+	_check(_await(other, Protocol.LISTED).is_empty(), "a guest has no say in it")
+	_check(host.take(Protocol.CLOSED) == null, "nor can one throw the host out")
+
+
+func test_the_kicked_are_told_and_stay_out() -> void:
+	var host := _join_up("v")
+	host.control(Protocol.HOST)
+	var code: PackedByteArray = _await(host, Protocol.HOSTED)
+	var one := code.duplicate()
+	one.append_array("0123456789abcdef".to_ascii_buffer())
+	var two := code.duplicate()
+	two.append_array("fedcba9876543210".to_ascii_buffer())
+	var guest := _join_up("v")
+	guest.control(Protocol.JOIN, one)
+	_await(guest, Protocol.JOINED)
+	var friend := _join_up("v")
+	friend.control(Protocol.JOIN, two)
+	_await(friend, Protocol.JOINED)
+	host.control(Protocol.KICK, PackedByteArray([2]))
+	_check(_await(guest, Protocol.CLOSED) == PackedByteArray([Protocol.Reason.KICKED]), "told why")
+	for other: TestClient in [host, friend]:
+		_check(_await(other, Protocol.SEAT_LEFT) == PackedByteArray([2]), "the others hear")
+	guest.relay(1, Protocol.CHANNEL_RELIABLE, PackedByteArray([9]))
+	_pump(100)
+	_check(host.take(Protocol.RELAY) == null, "nothing of theirs comes through any more")
+	guest.control(Protocol.JOIN, one)
+	_check(_await(guest, Protocol.REFUSED) == PackedByteArray([Protocol.Reason.KICKED]), "kept out")
+	friend.control(Protocol.LEAVE)
+	_await(host, Protocol.SEAT_LEFT)
+	friend.control(Protocol.JOIN, two)
+	_check(_await(friend, Protocol.JOINED)[0] == 2, "anyone else comes back")
+
+
 func test_a_wrong_version_is_told_so() -> void:
 	var host := _join_up("v1")
 	host.control(Protocol.HOST)

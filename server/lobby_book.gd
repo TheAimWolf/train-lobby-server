@@ -12,6 +12,12 @@ class Lobby:
 	var version: String = ""
 	## Seat (1..SEATS) -> member. The host has seat 1.
 	var seats: Dictionary = {}
+	## Whether LIST shows it, and what the host has to say about it there.
+	var public: bool = false
+	var about: PackedByteArray = PackedByteArray()
+	## Seat -> the token its member came with, and the tokens of those thrown out.
+	var tokens: Dictionary = {}
+	var banned: Dictionary = {}
 
 	func free_seat() -> int:
 		for seat in range(1, Protocol.SEATS + 1):
@@ -35,11 +41,12 @@ var _crypto: Crypto = Crypto.new()
 
 
 ## A new lobby with this member as its host, or null if the server is full or they are in one.
-func open(member: int, version: String) -> Lobby:
+func open(member: int, version: String, public: bool = false) -> Lobby:
 	if _where.has(member) or lobbies.size() >= max_lobbies:
 		return null
 	var lobby := Lobby.new()
 	lobby.version = version
+	lobby.public = public
 	lobby.code = _new_code()
 	lobby.seats[Protocol.HOST_SEAT] = member
 	lobbies[lobby.code] = lobby
@@ -47,7 +54,9 @@ func open(member: int, version: String) -> Lobby:
 	return lobby
 
 
-func join(member: int, code: String, version: String) -> Joined:
+func join(
+	member: int, code: String, version: String, token: PackedByteArray = PackedByteArray()
+) -> Joined:
 	var result := Joined.new()
 	var lobby: Lobby = lobbies.get(code)
 	if _where.has(member):
@@ -56,6 +65,8 @@ func join(member: int, code: String, version: String) -> Joined:
 		result.reason = Protocol.Reason.NOT_FOUND
 	elif lobby.version != version:
 		result.reason = Protocol.Reason.VERSION
+	elif lobby.banned.has(token):
+		result.reason = Protocol.Reason.KICKED
 	elif lobby.free_seat() < 0:
 		result.reason = Protocol.Reason.FULL
 	if result.reason != Protocol.Reason.NONE:
@@ -63,8 +74,38 @@ func join(member: int, code: String, version: String) -> Joined:
 	result.lobby = lobby
 	result.seat = lobby.free_seat()
 	lobby.seats[result.seat] = member
+	lobby.tokens[result.seat] = token
 	_where[member] = [lobby, result.seat]
 	return result
+
+
+## The public lobbies a game of this version can be shown: those with room first, the fullest of
+## them at the top.
+func listed(version: String) -> Array[Lobby]:
+	var found: Array[Lobby] = []
+	for lobby: Lobby in lobbies.values():
+		if lobby.public and lobby.version == version:
+			found.append(lobby)
+	found.sort_custom(
+		func(a: Lobby, b: Lobby) -> bool:
+			return a.seats.size() % Protocol.SEATS > b.seats.size() % Protocol.SEATS
+	)
+	return found.slice(0, Protocol.LISTED_MAX)
+
+
+## The lobby this member is the host of, or null.
+func hosted_by(member: int) -> Lobby:
+	return lobby_of(member) if seat_of(member) == Protocol.HOST_SEAT else null
+
+
+## The member in this seat of the host's lobby may not come back into it. -1 if there is no one to
+## throw out; otherwise the member, still in the lobby.
+func ban(host: int, seat: int) -> int:
+	var lobby := hosted_by(host)
+	if lobby == null or seat == Protocol.HOST_SEAT or not lobby.seats.has(seat):
+		return -1
+	lobby.banned[lobby.tokens[seat]] = true
+	return lobby.seats[seat]
 
 
 func lobby_of(member: int) -> Lobby:
@@ -85,6 +126,7 @@ func leave(member: int) -> Array[int]:
 	var seat: int = _where[member][1]
 	_where.erase(member)
 	lobby.seats.erase(seat)
+	lobby.tokens.erase(seat)
 	if seat != Protocol.HOST_SEAT:
 		return orphans
 	lobbies.erase(lobby.code)

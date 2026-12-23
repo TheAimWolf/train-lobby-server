@@ -1,13 +1,15 @@
 # Train lobby server
 
-Lets up to six players of a game find each other by a six-letter code and passes on what they send
-each other, so that nobody has to open a port at home. It knows nothing about the game: the player
+Lets up to six players of a game find each other by a six-letter code, or in a list of the lobbies
+that are public, and passes on what they send each other, so that nobody has to open a port at home. It knows nothing about the game: the player
 who opened the lobby runs it. Written in Godot 4.7, because the game speaks Godot's ENet with DTLS.
 
 - One UDP port, 24650, encrypted. The server makes its own key and certificate on first start and
   keeps them in `/data`; the certificate goes into the game, which then talks to no other server.
   **Losing `/data/server.key` means shipping the game again.**
 - Lobbies live in memory only. A restart ends them all.
+- A host can throw players out. They stay out of that lobby by a random number their game made up
+  for itself, which is kept as long as the lobby.
 - The log counts lobbies and connections. It holds no codes, no addresses and nothing players sent.
 
 ## Running it
